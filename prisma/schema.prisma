@@ -1,0 +1,282 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Auth (NextAuth.js required tables) ───────────────────────────────────────
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─── Core Models ──────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  passwordHash  String?
+  phone         String?
+  role          Role      @default(BUYER)
+  location      String?
+  lat           Float?
+  lng           Float?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  accounts            Account[]
+  sessions            Session[]
+  cookProfile         CookProfile?
+  dishesCreated       Dish[]              @relation("CookDishes")
+  ordersPlaced        Order[]             @relation("BuyerOrders")
+  ordersReceived      Order[]             @relation("CookOrders")
+  messagesSent        Message[]           @relation("SentMessages")
+  reviewsGiven        Review[]            @relation("ReviewerReviews")
+  reviewsReceived     Review[]            @relation("CookReviews")
+  kitchenApplications KitchenApplication[]
+  pickupSlots         PickupSlot[]        @relation("CookPickupSlots")
+}
+
+enum Role {
+  BUYER
+  COOK
+  ADMIN
+}
+
+model CookProfile {
+  id            String   @id @default(cuid())
+  userId        String   @unique
+  kitchenName   String
+  description   String?
+  isVerified    Boolean  @default(false)
+  permitNumber  String?
+  cuisineTags   String[]
+  avgRating     Float?
+  totalOrders   Int      @default(0)
+  acceptsOrders      Boolean  @default(true)
+  instagramHandle    String?
+  // Pickup / delivery
+  pickupNeighborhood String?   // Shown publicly, e.g. "Mission District, SF"
+  pickupAddress      String?   // Full address — only revealed after order confirmed
+  pickupLat          Float?
+  pickupLng          Float?
+  dropoffAvailable   Boolean  @default(false)
+  dropoffNotes       String?   // e.g. "Drop-off within 3 miles, $5 fee"
+  confirmationMessage String?  // Auto-sent to buyer when order is confirmed
+  cancellationPolicy String?  // e.g. "No refunds within 24 hours of pickup"
+  bannerUrl          String?  // kitchen hero banner image
+  isDraft            Boolean  @default(true)  // hidden until admin approves
+  onboardingStep     Int      @default(0)     // wizard progress (0=not started)
+  // Stripe Connect
+  stripeAccountId      String?
+  stripePayoutsEnabled Boolean @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Dish {
+  id                String         @id @default(cuid())
+  cookId            String
+  title             String
+  description       String?
+  price             Float
+  imageUrl          String?
+  category          String?
+  cuisineTag        String?
+  ingredients       String[]
+  allergens         String[]
+  dietary           DietaryOption[]
+  serviceType       ServiceType    @default(PREPPED)
+  deliveryOptions   DeliveryOption[]
+  isAvailable       Boolean        @default(true)
+  advanceNoticeHrs  Int            @default(24)
+  maxOrdersPerDay   Int?
+  totalServings     Int?           // null = unlimited; auto-closes when active orders fill this
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  cook        User         @relation("CookDishes", fields: [cookId], references: [id], onDelete: Cascade)
+  orders      Order[]
+  reviews     Review[]
+  pickupSlots PickupSlot[] @relation("DishPickupSlots")
+}
+
+enum ServiceType {
+  PREPPED
+  CATERING
+}
+
+enum DeliveryOption {
+  PICKUP
+  DROP_OFF
+}
+
+enum DietaryOption {
+  VEGETARIAN
+  VEGAN
+  GLUTEN_FREE
+  HALAL
+  KOSHER
+  NUT_FREE
+  DAIRY_FREE
+}
+
+enum MessageType {
+  TEXT
+  PICKUP_PROPOSAL
+}
+
+enum ProposalStatus {
+  PENDING
+  CONFIRMED
+  DECLINED
+}
+
+model Order {
+  id                   String      @id @default(cuid())
+  buyerId              String
+  cookId               String
+  dishId               String
+  quantity             Int         @default(1)
+  totalPrice           Float
+  status               OrderStatus @default(PENDING)
+  pickupTime           DateTime?
+  confirmedPickupAddress String?
+  stripePaymentIntentId String?
+  notes                String?
+  pickupSlotId         String?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  buyer      User        @relation("BuyerOrders", fields: [buyerId], references: [id])
+  cook       User        @relation("CookOrders", fields: [cookId], references: [id])
+  dish       Dish        @relation(fields: [dishId], references: [id])
+  messages   Message[]
+  review     Review?
+  pickupSlot PickupSlot? @relation(fields: [pickupSlotId], references: [id])
+}
+
+model PickupSlot {
+  id          String   @id @default(cuid())
+  cookId      String
+  dishId      String?  // when set, slot belongs to a specific dish; otherwise cook-wide
+  label       String?  // e.g. "Saturday afternoon"
+  dayOfWeek   Int      // 0=Sun, 1=Mon, ... 6=Sat
+  startTime   String   // "14:00" (24hr format)
+  endTime     String   // "16:00" (24hr format)
+  isActive    Boolean  @default(true)
+  maxOrders   Int?     // optional capacity cap per slot
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  cook   User    @relation("CookPickupSlots", fields: [cookId], references: [id], onDelete: Cascade)
+  dish   Dish?   @relation("DishPickupSlots", fields: [dishId], references: [id], onDelete: Cascade)
+  orders Order[]
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+model Message {
+  id              String          @id @default(cuid())
+  orderId         String?
+  senderId        String
+  recipientId     String
+  body            String
+  readAt          DateTime?
+  createdAt       DateTime        @default(now())
+  messageType     MessageType     @default(TEXT)
+  proposedTime    DateTime?
+  proposedAddress String?
+  proposalStatus  ProposalStatus?
+
+  order     Order?   @relation(fields: [orderId], references: [id])
+  sender    User     @relation("SentMessages", fields: [senderId], references: [id])
+}
+
+model KitchenApplication {
+  id             String            @id @default(cuid())
+  userId         String            @unique
+  kitchenName    String
+  description    String?
+  cuisineTags    String[]
+  permitNumber   String?
+  permitImageUrl String?
+  status         ApplicationStatus @default(PENDING)
+  adminNotes     String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum ApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Review {
+  id          String   @id @default(cuid())
+  orderId     String   @unique
+  reviewerId  String
+  cookId      String
+  dishId      String
+  rating      Int
+  comment     String?
+  createdAt   DateTime @default(now())
+
+  order    Order @relation(fields: [orderId], references: [id])
+  reviewer User  @relation("ReviewerReviews", fields: [reviewerId], references: [id])
+  cook     User  @relation("CookReviews", fields: [cookId], references: [id])
+  dish     Dish  @relation(fields: [dishId], references: [id])
+}
